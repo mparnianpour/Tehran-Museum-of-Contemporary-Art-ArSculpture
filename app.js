@@ -53,7 +53,7 @@ const tagScene = readTagScene(PARAMS.get('tag')) || readTagScene(savedTagScene()
 const useTag = SETUP || !!tagScene;
 
 const state = {
-  targets: [],        // 8th Wall image target data: the photograph
+  targets: [],        // 8th Wall image target data: the photograph, and it in duller light (LIGHTS)
   piece: null,
   xrReady: false,
   running: false,
@@ -91,18 +91,131 @@ const canvas2d = (w, h) => {
   return [c, c.getContext('2d', { willReadFrequently: true })];
 };
 
-async function buildTarget(name, photo) {
+// ---------------------------------------------------------------------------
+// The photograph in duller light. lantern.jpg was taken under a clear sky. On an overcast or
+// rainy day less light comes through the skylight, and it comes from the whole sky, not the
+// sun: the broad shading across the concrete flattens, the top of the view (nearest the
+// skylight) darkens most, and the phone, short of light, crushes the shadows and its noise
+// reduction smooths the fine grain of the concrete away. The photograph is re-lit that way
+// here, in the browser, and each version is one more image target in the same image space:
+// whichever one the camera matches, the Simorgh lands in the same place.
+//   flat    how much of the broad shading is taken out (0 = as photographed, 1 = none left)
+//   top     the light at the top of the view, against the bottom's
+//   gamma   shadows crushed (1 = as photographed)
+//   soften  blur in target pixels (480 across), as the phone's noise reduction
+// ---------------------------------------------------------------------------
+const LIGHTS = [
+  { name: 'lantern-overcast', flat: 0.4, top: 0.7, gamma: 1.0, soften: 0.6 },
+  { name: 'lantern-rain', flat: 0.75, top: 0.45, gamma: 1.3, soften: 1.0 },
+];
+
+const toLinear = (v) => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+const toSrgb = (l) => {
+  const c = Math.min(1, Math.max(0, l));
+  return 255 * (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055);
+};
+
+// One pass of a centred running mean, 2r+1 wide, along rows (step 1) or columns (step w),
+// clamped at the edges.
+function boxPass(src, dst, w, h, r, alongRows) {
+  const [len, lines, step, lineStep] = alongRows ? [w, h, 1, w] : [h, w, w, 1];
+  const k = 1 / (2 * r + 1);
+  for (let line = 0; line < lines; line++) {
+    const o = line * lineStep;
+    const at = (i) => src[o + Math.min(len - 1, Math.max(0, i)) * step];
+    let sum = 0;
+    for (let i = -r; i <= r; i++) sum += at(i);
+    for (let i = 0; i < len; i++) {
+      dst[o + i * step] = sum * k;
+      sum += at(i + r + 1) - at(i - r);
+    }
+  }
+}
+
+// A Gaussian blur of `sigma` px: a 7-tap kernel when small, else three box passes each way.
+function blur(a, w, h, sigma) {
+  if (sigma <= 0.25) return a;
+  let src = a;
+  let dst = new Float32Array(a.length);
+  if (sigma < 1.2) {
+    const taps = [-3, -2, -1, 0, 1, 2, 3].map((t) => Math.exp(-t * t / (2 * sigma * sigma)));
+    const total = taps.reduce((s, t) => s + t, 0);
+    for (const alongRows of [false, true]) {
+      const [len, lines, step, lineStep] = alongRows ? [w, h, 1, w] : [h, w, w, 1];
+      for (let line = 0; line < lines; line++) {
+        const o = line * lineStep;
+        for (let i = 0; i < len; i++) {
+          let s = 0;
+          for (let t = 0; t < 7; t++) s += taps[t] * src[o + Math.min(len - 1, Math.max(0, i + t - 3)) * step];
+          dst[o + i * step] = s / total;
+        }
+      }
+      [src, dst] = [dst, src === a ? new Float32Array(a.length) : src];
+    }
+    return src;
+  }
+  const r = Math.max(1, Math.round(Math.sqrt(4 * sigma * sigma + 1) / 2 - 0.5));
+  for (const alongRows of [false, true]) {
+    for (let pass = 0; pass < 3; pass++) {
+      boxPass(src, dst, w, h, r, alongRows);
+      [src, dst] = [dst, src === a ? new Float32Array(a.length) : src];
+    }
+  }
+  return src;
+}
+
+// Luminance (0-255) as the photograph would look in `light`.
+function relight(Y, w, h, light) {
+  const n = w * h;
+  const lin = new Float32Array(n);
+  for (let i = 0; i < n; i++) lin[i] = toLinear(Y[i]);
+  // the broad light falling on each spot, and the concrete's own light and dark under it
+  const ill = blur(lin, w, h, 0.03 * w);
+  let meanIll = 0;
+  for (let i = 0; i < n; i++) meanIll += ill[i] + 1e-4;
+  meanIll /= n;
+  let out = new Float32Array(n);
+  for (let y = 0, i = 0; y < h; y++) {
+    const fall = light.top + (1 - light.top) * (y / h);
+    for (let x = 0; x < w; x++, i++) {
+      const l = ill[i] + 1e-4;
+      out[i] = lin[i] * (l ** (1 - light.flat) * meanIll ** light.flat * fall / l);
+    }
+  }
+  out = blur(out, w, h, light.soften);
+  // the phone's exposure: mid-grey on average, then the shadows crushed
+  let mean = 0;
+  for (let i = 0; i < n; i++) mean += out[i];
+  mean /= n;
+  let mean2 = 0;
+  for (let i = 0; i < n; i++) {
+    out[i] = Math.min(1, Math.max(0, out[i] / (2.5 * mean))) ** light.gamma;
+    mean2 += out[i];
+  }
+  const gain = 0.16 / Math.max(1e-6, mean2 / n);
+  const Yout = new Float32Array(n);
+  for (let i = 0; i < n; i++) Yout[i] = toSrgb(out[i] * gain);
+  return Yout;
+}
+
+async function loadPhoto(photo) {
   const img = new Image();
   img.src = photo.src;
   await img.decode();
+  return img;
+}
+
+// light: one of LIGHTS, or none for the photograph as it is
+async function buildTarget(name, photo, img, light) {
   const crop = { x: 0, y: photo.cropTop, w: img.naturalWidth, h: photo.cropHeight };
   const [lum, lg] = canvas2d(480, 640);
   lg.drawImage(img, crop.x, crop.y, crop.w, crop.h, 0, 0, lum.width, lum.height);
   const px = lg.getImageData(0, 0, lum.width, lum.height);
-  for (let i = 0; i < px.data.length; i += 4) {
-    const y = 0.299 * px.data[i] + 0.587 * px.data[i + 1] + 0.114 * px.data[i + 2];
-    px.data[i] = px.data[i + 1] = px.data[i + 2] = y;
-  }
+  const n = lum.width * lum.height;
+  let Y = new Float32Array(n);
+  for (let i = 0; i < n; i++) Y[i] = 0.299 * px.data[4 * i] + 0.587 * px.data[4 * i + 1] + 0.114 * px.data[4 * i + 2];
+  if (light) Y = relight(Y, lum.width, lum.height, light);
+  for (let i = 0; i < n; i++) px.data[4 * i] = px.data[4 * i + 1] = px.data[4 * i + 2] = Y[i];
   lg.putImageData(px, 0, 0);
   const blob = await new Promise((r) => lum.toBlob(r, 'image/jpeg', 0.92));
   if (DEBUG) (window.__targetImages ||= {})[name] = lum.toDataURL('image/png');
@@ -536,8 +649,13 @@ ui.back.addEventListener('click', stopAR);
 // Boot
 // ---------------------------------------------------------------------------
 refreshStart();
-buildTarget('lantern', PHOTO)
-  .then((t) => { state.targets = [t]; refreshStart(); })
+// the photograph is needed; the duller-light versions only help, so one that fails is left out
+loadPhoto(PHOTO)
+  .then((img) => Promise.all([
+    buildTarget('lantern', PHOTO, img),
+    ...LIGHTS.map((l) => buildTarget(l.name, PHOTO, img, l).catch((e) => { console.warn(`${l.name} left out:`, e); return null; })),
+  ]))
+  .then((t) => { state.targets = t.filter(Boolean); refreshStart(); })
   .catch((e) => { console.error(e); showError('The photograph could not be loaded.'); });
 loadPiece({ onProgress: (p) => { state.progress = p; refreshStart(); } })
   .then((p) => { state.piece = p; refreshStart(); })

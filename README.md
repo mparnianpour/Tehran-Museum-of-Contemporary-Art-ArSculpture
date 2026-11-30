@@ -25,6 +25,55 @@ earlier atrium version, with `atrium.jpg`, is commit `5859256`.)
 The sculpture's spot and size are traced on the photograph (`SPOT`, `SCULPTURE_HEIGHT` in
 `piece.js`: the middle of the circle marked on it, nine tenths of the circle's height).
 
+## On dull and rainy days
+
+`lantern.jpg` was taken under a clear sky. On an overcast or rainy day less light comes through
+the skylight, and it comes from the whole sky, not the sun. The broad shading across the
+concrete flattens, the top of the view (nearest the skylight) darkens most, and the phone,
+short of light, crushes the shadows while its noise reduction smooths away the concrete's fine
+grain. A camera view like that can stop matching the photograph.
+
+So the page also looks for the photograph as it would look in that light. It re-lights
+`lantern.jpg` in the browser into two more image targets, **overcast** and **rain** (`LIGHTS` in
+`app.js`), in the same image space as the photo: whichever one the camera matches, the Simorgh
+hangs in the same place. Nothing extra is downloaded, and building them takes a fraction of a
+second while the page loads.
+
+**Tested** in a headless phone browser running this page and its 8th Wall engine. The camera
+was fed simulated views: `lantern.jpg` re-lit for each kind of day, with the noise, noise
+reduction and hand shake a phone adds in that light. There were 12 views of each, from around
+where the photo was taken (rolled, tilted, nearer and further). A view counts as found if the
+engine matched it within 24 camera frames.
+
+| simulated light | photo only (before) | photo + overcast + rain |
+| --- | --- | --- |
+| clear sky, as photographed | 12 of 12 | 12 of 12 |
+| overcast: flatter light, about 5× less of it | 12 of 12 | 12 of 12 |
+| rain: flatter and dimmer, 20× less light | 12 of 12 | 12 of 12 |
+| dusk: shadows crushed by the camera, 30× less light | 12 of 12 | 12 of 12 |
+| dark: 65× less light, more noise and shake | 8 of 12 (7 on a second run) | 12 of 12 |
+| storm: 130× less light, heavy noise reduction and shake | 1 of 12 (1) | 12 of 12 |
+| rain, standing further back (the view a third to half the screen high) | 5 of 12 (5) | 10 of 12 |
+
+- **Same place:** whichever target matched, the Simorgh landed in the same place. Where the
+  photo and a re-lit version matched the same camera frame, they put it within 0.5% of the
+  photo's width of each other. A dark or rainy view put it within 0.3% of where the clear-sky
+  view of the same pose did.
+- **Clear days:** nothing changes. The photo itself still makes the match, on the same frame
+  as before.
+- **Cost:** the two re-lit targets take about half a second to build, while the Simorgh is
+  still loading. Looking for three targets instead of one made each camera frame about 2%
+  slower in the test, which is within its noise.
+
+**Caveats:**
+
+- **Simulated light:** there's no photo of the atrium on a rainy day yet. When there is one,
+  taken from about where `lantern.jpg` was, it can be lined up with `lantern.jpg` and added as
+  one more target. A real photo beats any simulation.
+- **The position tag** (below) is the other answer for any light, once its code is built in.
+  It's a black-and-white print, so it's likely to stay readable in light too dim for a
+  photograph of grey concrete.
+
 ## The position tag
 
 The photograph is matched as a flat picture, so each phone places the Simorgh a little
@@ -71,7 +120,7 @@ was taken out, since it cut dark holes in the light when the photo placed the sc
 | File | What it does |
 | --- | --- |
 | `index.html` | The page: start screen, camera view, and the `?setup` panel |
-| `app.js` | The AR session: places the scene from the tag, the photograph, or where you tap |
+| `app.js` | The AR session: places the scene from the tag, the photograph (also re-lit for dull days), or where you tap |
 | `piece.js` | The scene: the sculpture, the light and its pattern, dust, glints |
 | `occlusion.js` | People in front of the sculpture hide it |
 | `tag.js`, `tag-worker.js` | The position tag: finds it and works out where it is in the room |
